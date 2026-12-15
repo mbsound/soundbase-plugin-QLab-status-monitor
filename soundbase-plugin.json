@@ -1,0 +1,177 @@
+{
+  "manifestVersion": 1,
+  "id": "qlab",
+  "name": "QLab Status Monitor",
+  "version": "0.1.0",
+  "license": "BUSL-1.1",
+  "platforms": [
+    "darwin-arm64",
+    "darwin-x64",
+    "win32-x64"
+  ],
+  "repository": "https://github.com/mbsound/soundbase-plugin-QLab-status-monitor",
+  "maintainers": [
+    {
+      "name": "Matt Bell",
+      "email": "matt@mbsound.org"
+    }
+  ],
+  "contract": {
+    "core": "1.5",
+    "modules": {
+      "ChannelMonitoring": "1.2"
+    }
+  },
+  "runtime": {
+    "type": "node",
+    "entrypoint": "main.js"
+  },
+  "deployment": [
+    "managed"
+  ],
+  "template": {
+    "name": "soundbase-plugin-template",
+    "version": "1.0.22"
+  },
+  "products": [
+    {
+      "deviceTypeId": "plugin:qlab/workspace",
+      "manufacturer": {
+        "id": "figure-53",
+        "name": "Figure 53"
+      },
+      "model": {
+        "id": "workspace",
+        "name": "QLab",
+        "displayName": "QLab Workspace"
+      },
+      "family": {
+        "id": "qlab",
+        "name": "QLab"
+      },
+      "capabilities": {
+        "name": true
+      },
+      "traits": {
+        "channelCount": 1
+      },
+      "channelName": {
+        "maxLength": 64,
+        "allowsSpaces": true
+      },
+      "layout": {
+        "channel": [
+          {
+            "type": "indicator",
+            "bind": "x.qlab.playing",
+            "tone": "success",
+            "region": "primary",
+            "labelFrom": {
+              "bind": "x.qlab.playing",
+              "map": {
+                "true": "Playing",
+                "false": " "
+              }
+            }
+          },
+          {
+            "type": "value",
+            "bind": "x.qlab.standby",
+            "label": "Standing by",
+            "format": "text"
+          },
+          {
+            "type": "value",
+            "bind": "x.qlab.running",
+            "label": "Running",
+            "format": "text"
+          },
+          {
+            "type": "value",
+            "bind": "x.qlab.cueList",
+            "label": "Cue list",
+            "format": "text"
+          },
+          {
+            "type": "indicator",
+            "bind": "x.qlab.connected",
+            "label": "Connected",
+            "tone": "success"
+          },
+          {
+            "type": "value",
+            "bind": "x.qlab.workspace",
+            "label": "Workspace",
+            "format": "text",
+            "region": "detail"
+          }
+        ]
+      }
+    }
+  ],
+  "deviceConfigFields": [
+    {
+      "id": "host",
+      "type": "textinput",
+      "label": "QLab IP address",
+      "required": true,
+      "help": "The address of the Mac running QLab, e.g. `192.168.1.20`. In QLab, turn on OSC access under **Workspace Settings → Network**."
+    },
+    {
+      "id": "port",
+      "type": "number",
+      "label": "OSC port",
+      "default": 53000,
+      "min": 1,
+      "max": 65535,
+      "help": "QLab always listens on 53000. Change this only if you are going through a proxy."
+    },
+    {
+      "id": "passcode",
+      "type": "textinput",
+      "label": "Passcode",
+      "secret": true,
+      "help": "The workspace's OSC passcode, if it has one. **View** access is enough."
+    },
+    {
+      "id": "workspace",
+      "type": "textinput",
+      "label": "Workspace",
+      "help": "The workspace's name, without `.qlab5`. Leave empty when QLab has only one workspace open."
+    }
+  ],
+  "pluginConfigFields": [],
+  "stateKeys": [
+    "channelName",
+    {
+      "key": "x.qlab.standby",
+      "scope": "channel",
+      "op": "merge"
+    },
+    {
+      "key": "x.qlab.running",
+      "scope": "channel",
+      "op": "merge"
+    },
+    {
+      "key": "x.qlab.cueList",
+      "scope": "channel",
+      "op": "merge"
+    },
+    {
+      "key": "x.qlab.playing",
+      "scope": "channel",
+      "op": "merge"
+    },
+    {
+      "key": "x.qlab.connected",
+      "scope": "channel",
+      "op": "merge"
+    },
+    {
+      "key": "x.qlab.workspace",
+      "scope": "channel",
+      "op": "merge"
+    }
+  ]
+}
