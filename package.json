@@ -1,6 +1,6 @@
 {
   "name": "soundbase-plugin-qlab-status-monitor",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "SoundBase plugin for QLab: shows the cue QLab is standing by on and running, with GO / Stop / Next / Back, over QLab's OSC interface.",
   "license": "BUSL-1.1",
   "type": "module",

@@ -30,6 +30,7 @@ export async function startFakeQLab({
     cues: cues.map((c, i) => ({ uniqueID: `CUE-${i + 1}`, ...c })),
     playhead: 0, // index into cues, or -1 for none
     running: new Map(), // uniqueID -> timer
+    startedAt: new Map(), // uniqueID -> Date.now() when it started
     received: [], // every address received, for assertions
   };
   const sockets = new Set();
@@ -70,6 +71,7 @@ export async function startFakeQLab({
     }, cueDurationMs);
     timer.unref?.();
     state.running.set(cue.uniqueID, timer);
+    state.startedAt.set(cue.uniqueID, Date.now());
     pushCue(cue);
   };
 
@@ -138,6 +140,19 @@ export async function startFakeQLab({
 
     const granted = access == null ? ['view', 'edit', 'control'] : access.split('|');
     const canControl = granted.includes('control');
+    // a running cue's timing, as QLab 5.5.3 answers it
+    const timing = /^\/cue_id\/([^/]+)\/valuesForKeys$/.exec(path);
+    if (timing && granted.includes('view')) {
+      const cue = state.cues.find((c) => c.uniqueID === timing[1]);
+      if (!cue) return reply('error', undefined, id);
+      const started = state.startedAt.get(cue.uniqueID);
+      const values = {
+        duration: cueDurationMs / 1000,
+        actionElapsed: state.running.has(cue.uniqueID) && started ? (Date.now() - started) / 1000 : 0,
+      };
+      const keys = JSON.parse(args[0] ?? '[]');
+      return reply('ok', Object.fromEntries(keys.map((k) => [k, values[k]])), id);
+    }
     if (!granted.includes('view') && path !== '/updates' && path !== '/disconnect')
       return reply('denied', undefined, id);
     switch (path) {

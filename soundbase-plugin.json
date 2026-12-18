@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "qlab",
   "name": "QLab Status Monitor",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "BUSL-1.1",
   "platforms": [
     "darwin-arm64",
@@ -67,11 +67,7 @@
             "tone": "success",
             "region": "primary",
             "labelFrom": {
-              "bind": "x.qlab.playing",
-              "map": {
-                "true": "Playing",
-                "false": " "
-              }
+              "bind": "x.qlab.playingLabel"
             }
           },
           {
@@ -95,8 +91,14 @@
           {
             "type": "indicator",
             "bind": "x.qlab.connected",
-            "label": "Connected",
-            "tone": "success"
+            "tone": "success",
+            "labelFrom": {
+              "bind": "x.qlab.connected",
+              "map": {
+                "true": "Connected",
+                "false": "Not connected"
+              }
+            }
           },
           {
             "type": "value",
@@ -104,6 +106,13 @@
             "label": "Workspace",
             "format": "text",
             "region": "detail"
+          },
+          {
+            "type": "value",
+            "bind": "x.qlab.remaining",
+            "label": "Time remaining",
+            "format": "text",
+            "region": "footer"
           }
         ]
       }
@@ -114,8 +123,7 @@
       "id": "host",
       "type": "textinput",
       "label": "QLab IP address",
-      "required": true,
-      "help": "The address of the Mac running QLab, e.g. `192.168.1.20`. In QLab, turn on OSC access under **Workspace Settings → Network**."
+      "help": "The address of the Mac running QLab, e.g. `192.168.1.20`. Leave empty for a QLab this plugin found on the network. In QLab, turn on OSC access under **Workspace Settings → Network**."
     },
     {
       "id": "port",
@@ -131,7 +139,7 @@
       "type": "textinput",
       "label": "Passcode",
       "secret": true,
-      "help": "The workspace's OSC passcode, if it has one. **View** access is enough."
+      "help": "The workspace's OSC passcode, if it has one. **View** access is enough. Leave empty to use the passcode in the plugin's settings."
     },
     {
       "id": "workspace",
@@ -140,7 +148,15 @@
       "help": "The workspace's name, without `.qlab5`. Leave empty when QLab has only one workspace open."
     }
   ],
-  "pluginConfigFields": [],
+  "pluginConfigFields": [
+    {
+      "id": "passcode",
+      "type": "textinput",
+      "label": "QLab passcode",
+      "secret": true,
+      "help": "Used for every QLab this plugin finds on the network, and for any QLab device whose own passcode is empty. Leave empty if QLab allows View access without a passcode."
+    }
+  ],
   "stateKeys": [
     "channelName",
     {
@@ -170,6 +186,16 @@
     },
     {
       "key": "x.qlab.workspace",
+      "scope": "channel",
+      "op": "merge"
+    },
+    {
+      "key": "x.qlab.playingLabel",
+      "scope": "channel",
+      "op": "merge"
+    },
+    {
+      "key": "x.qlab.remaining",
       "scope": "channel",
       "op": "merge"
     }

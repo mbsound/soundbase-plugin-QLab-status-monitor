@@ -5,7 +5,9 @@ A SoundBase plugin that shows what QLab is doing on a device monitoring card:
 - **Standing by**: the playhead, which is the cue the next GO fires, in the
   first cell, e.g. `12 · House to half`. The card's title band reads **QLab**.
 - **Running**: the cue playing now, with `(+n)` when more than one is running.
-- **Playing**: lit while anything is running.
+- **Playing**: lit while anything is running, with **Time remaining** on the
+  row under it, counting down the running cue's action (blank, but still
+  there, while nothing plays, so the card does not jump on GO).
 - **Cue list** and **Connected**, plus the workspace name in the detail view.
 
 It talks to QLab 5 over QLab's own OSC interface, on TCP port 53000, and only
@@ -22,18 +24,28 @@ updates when the playhead moves, so the card follows QLab as it is operated.
 
 ## Adding it in SoundBase
 
-Add a **QLab Workspace** device and fill in:
+**Found automatically.** Every running QLab announces itself over Bonjour
+(`_qlab._tcp`), and the plugin lists each one as **QLab on <computer name>**
+wherever SoundBase shows devices it has found. The device is tied to the Mac's
+`.local` name rather than its IP, so a new DHCP lease does not lose it.
+
+If the workspace needs a passcode, enter it once in the plugin's settings
+(**Settings → Plugins → QLab Status Monitor → Settings → QLab passcode**). Every
+found QLab uses it.
+
+**Added by address.** Where Bonjour does not cross the network (another subnet,
+a VLAN that blocks multicast), add a **QLab Workspace** device by hand:
 
 | Field | |
 |---|---|
 | QLab IP address | the QLab Mac, e.g. `192.168.1.20` |
 | OSC port | `53000` (leave it) |
-| Passcode | the workspace's OSC passcode, if it has one |
+| Passcode | the workspace's OSC passcode; empty uses the plugin-wide one |
 | Workspace | the workspace name without `.qlab5`; only needed when several are open |
 
 A wrong passcode or workspace name fails the device with a message saying so.
 QLab not running yet, or the network dropping mid-show, does not fail it: the
-card reads **Not connected**, a warning says why, and the plugin reconnects
+**Connected** light goes out, a warning says why, and the plugin reconnects
 every couple of seconds.
 
 ### Why there are no GO / Stop / Next / Back buttons
@@ -76,6 +88,7 @@ soundbase-plugin.json   manifest: product, card layout, config fields, state key
 adapter.js              the monitoring adapter: card state, reconnect
 driver/osc.js           OSC 1.0 encode/decode and SLIP framing
 driver/qlab-client.js   QLab TCP client: workspace connect, replies, /update pushes
+driver/discovery.js     Bonjour browse for _qlab._tcp, no dependencies
 driver/fake-qlab.js     a fake QLab for tests and npm run fake-qlab
 main.js                 shell bootstrap from the template; do not edit
 ```

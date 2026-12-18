@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { SSE_EVENTS } from '@soundbase/plugin-contract';
-import { PRODUCT, describeCue, addressOf } from '../adapter.js';
+import { PRODUCT, describeCue, addressOf, formatRemaining } from '../adapter.js';
 import { startFakeQLab } from '../driver/fake-qlab.js';
 import { decodePacket, encodeMessage, slipEncode, SlipDecoder } from '../driver/osc.js';
 
@@ -123,8 +123,13 @@ test('the card follows QLab when someone presses GO on the QLab Mac', async () =
   await until(() => now('x.qlab.standby') === '2 · House to half', 'the playhead to move');
   await until(() => now('x.qlab.running') === '1 · Preshow music', 'the running cue');
   assert.equal(now('x.qlab.playing'), true);
+  // the big cell: Playing, and the time left under it (the fake's cues run 60 s)
+  assert.equal(now('x.qlab.playingLabel'), 'Playing');
+  await until(() => /^(0:5\d|1:00)$/.test(now('x.qlab.remaining')), 'time remaining');
   qlab.stop();
   await until(() => now('x.qlab.playing') === false, 'stop');
+  assert.equal(now('x.qlab.playingLabel'), ' ', 'blank while nothing plays');
+  assert.equal(now('x.qlab.remaining'), ' ', 'the row stays, blank');
 });
 
 test('the card follows Next and Back pressed in QLab', async () => {
@@ -152,7 +157,7 @@ test('QLab dropping the connection shows on the card, and the plugin reconnects'
   await until(() => now('x.qlab.standby') === '2 · House to half', 'state after reconnect');
 });
 
-test('a wrong passcode fails the device with a reason a person can act on', async (t) => {
+test('a wrong passcode is a warning and a retry, not a failed device', async (t) => {
   const locked = await startFakeQLab({ passcode: '1234' });
   t.after(() => locked.close());
   const id = `net:127.0.0.1:${locked.port}`;
@@ -161,17 +166,14 @@ test('a wrong passcode fails the device with a reason a person can act on', asyn
     product: PRODUCT,
     config: { host: '127.0.0.1', port: locked.port, passcode: '9999' },
   });
-  const failed = await (async () => {
-    const end = Date.now() + 4_000;
-    for (;;) {
-      const { body } = await request('GET', '/devices');
-      const d = body.devices.find((x) => x.id === id);
-      if (d?.status?.status === 'failed') return d;
-      if (Date.now() > end) assert.fail(`device never failed: ${JSON.stringify(d?.status)}`);
-      await delay(50);
-    }
-  })();
-  assert.match(JSON.stringify(failed.status), /passcode/i);
+  await delay(300);
+  const { body } = await request('GET', '/devices');
+  const device = body.devices.find((d) => d.id === id);
+  assert.notEqual(device.status.status, 'failed', JSON.stringify(device.status));
+  assert.equal(latest(stream.records, id, 'x.qlab.connected'), false);
+  const said = JSON.stringify(stream.records.filter((r) => JSON.stringify(r.data ?? '').includes(id)));
+  assert.match(said, /refused the passcode/);
+  assert.match(said, /OSC Access/);
   await request('DELETE', `/devices/${encodeURIComponent(id)}`);
 });
 
@@ -194,6 +196,14 @@ test('QLab not running yet is a warning and a retry, not a failed device', async
 });
 
 // -- units --------------------------------------------------------------------
+
+test('formatRemaining counts down in whole seconds', () => {
+  assert.equal(formatRemaining(83.2), '1:24');
+  assert.equal(formatRemaining(5), '0:05');
+  assert.equal(formatRemaining(0), '0:00');
+  assert.equal(formatRemaining(-3), '0:00');
+  assert.equal(formatRemaining(3725), '1:02:05');
+});
 
 test('describeCue', () => {
   assert.equal(describeCue({ number: '12', name: 'Fade', listName: 'House to half' }), '12 · House to half');
@@ -247,5 +257,93 @@ test('a workspace that grants no access says how to fix it, and keeps retrying',
     (r) => JSON.stringify(r.data ?? '').includes('qlab-unreachable') && JSON.stringify(r.data).includes(id)
   );
   assert.match(JSON.stringify(warnings.at(-1)?.data ?? device), /Workspace Settings/);
+  await request('DELETE', `/devices/${encodeURIComponent(id)}`);
+});
+
+// -- discovery ----------------------------------------------------------------
+
+test('a Bonjour reply for _qlab._tcp becomes a QLab service', async () => {
+  const { decodeRecords, servicesFrom, encodeQuery } = await import('../driver/discovery.js');
+
+  // a reply shaped like the one QLab 5.5.3's Mac sends, name compression included
+  const parts = [];
+  const offsets = {};
+  let length = 12;
+  const push = (buf) => {
+    parts.push(buf);
+    length += buf.length;
+  };
+  const name = (labels, pointerTo) => {
+    const out = [];
+    for (const l of labels) {
+      const b = Buffer.from(l);
+      out.push(Buffer.from([b.length]), b);
+    }
+    if (pointerTo === undefined) out.push(Buffer.from([0]));
+    else out.push(Buffer.from([0xc0 | (pointerTo >> 8), pointerTo & 0xff]));
+    return Buffer.concat(out);
+  };
+  const rr = (owner, type, data) => {
+    const fixed = Buffer.alloc(10);
+    fixed.writeUInt16BE(type, 0);
+    fixed.writeUInt16BE(1, 2);
+    fixed.writeUInt32BE(120, 4);
+    fixed.writeUInt16BE(data.length, 8);
+    push(Buffer.concat([owner, fixed]));
+    push(data);
+  };
+  // PTR _qlab._tcp.local -> MacBook Air (110)._qlab._tcp.local
+  offsets.service = length;
+  const serviceName = name(['_qlab', '_tcp', 'local']);
+  offsets.instance = length + serviceName.length + 10;
+  rr(serviceName, 12, name(['MacBook Air (110)'], offsets.service));
+  // SRV instance -> MacBook-Air-108.local:53000
+  const srvData = Buffer.alloc(6);
+  srvData.writeUInt16BE(53000, 4);
+  const hostAt = length + 2 + 10 + 6;
+  rr(Buffer.from([0xc0, offsets.instance]), 33, Buffer.concat([srvData, name(['MacBook-Air-108', 'local'])]));
+  // TXT uid=..., A record for the host
+  rr(Buffer.from([0xc0, offsets.instance]), 16, Buffer.from('\x0fuid=53000-9YW-H'));
+  rr(Buffer.from([0xc0 | (hostAt >> 8), hostAt & 0xff]), 1, Buffer.from([192, 168, 4, 101]));
+  const header = Buffer.alloc(12);
+  header.writeUInt16BE(0x8400, 2);
+  header.writeUInt16BE(1, 6); // one answer
+  header.writeUInt16BE(3, 10); // three additional
+  const packet = Buffer.concat([header, ...parts]);
+
+  const services = servicesFrom(decodeRecords(packet));
+  assert.deepEqual(services, [
+    {
+      instance: 'MacBook Air (110)',
+      host: 'MacBook-Air-108.local',
+      port: 53000,
+      address: '192.168.4.101',
+      uid: '53000-9YW-H',
+    },
+  ]);
+  // the query asks for PTR records of _qlab._tcp.local
+  const q = encodeQuery();
+  assert.equal(q.readUInt16BE(4), 1);
+  assert.ok(q.includes(Buffer.from('_qlab')));
+});
+
+test('a garbled or empty reply finds nothing rather than throwing', async () => {
+  const { decodeRecords, servicesFrom } = await import('../driver/discovery.js');
+  assert.throws(() => decodeRecords(Buffer.from([0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 5])));
+  assert.deepEqual(servicesFrom([]), []);
+});
+
+test('the plugin-wide passcode is used when a device has none of its own', async (t) => {
+  assert.equal(addressOf({ id: 'net:h' }, { passcode: '1234' }).passcode, '1234');
+  assert.equal(addressOf({ id: 'net:h', config: { passcode: '99' } }, { passcode: '1234' }).passcode, '99');
+
+  // and end to end: a locked QLab opens with only the plugin setting
+  const locked = await startFakeQLab({ passcode: '4321' });
+  t.after(() => locked.close());
+  await request('PUT', '/config', { values: { passcode: '4321' } });
+  t.after(() => request('PUT', '/config', { values: {} }));
+  const id = `net:127.0.0.1:${locked.port}`;
+  await request('POST', '/devices', { id, product: PRODUCT });
+  await until(() => latest(stream.records, id, 'x.qlab.connected') === true, 'connected with the plugin passcode');
   await request('DELETE', `/devices/${encodeURIComponent(id)}`);
 });

@@ -13,6 +13,7 @@
 // proven, and those are the parts that break silently.
 
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const HANDSHAKE = 'SB_PLUGIN_READY ';
@@ -93,12 +94,26 @@ try {
   const info = await get('/info');
   ok(`/info — ${info.name} ${info.version}, core ${info.contract.core}`);
 
-  const { devices } = await get('/devices');
-  ok(`/devices — ${devices.length} discovered`);
+  const { devices: discovered } = await get('/devices');
+  ok(`/devices — ${discovered.length} discovered`);
+
+  // Only a spectrum analyzer has a sweep path; a monitored device (this
+  // plugin's QLab) is listed and left alone.
+  const manifest = JSON.parse(
+    readFileSync(new URL('../soundbase-plugin.json', import.meta.url), 'utf8')
+  );
+  const analyzerProducts = new Set(
+    manifest.products
+      .filter((p) => p.capabilities?.spectrumAnalyzer)
+      .map((p) => p.deviceTypeId)
+  );
+  const devices = discovered.filter((d) => analyzerProducts.has(d.product));
+  for (const d of discovered.filter((d) => !analyzerProducts.has(d.product)))
+    ok(`found ${d.name} (${d.product}), not a spectrum analyzer: no sweep`);
 
   if (devices.length === 0) {
-    skip('no device discovered, so the sweep path was not exercised');
-    skip('(expected for a hardware plugin on a runner with nothing attached)');
+    skip('no spectrum analyzer discovered, so the sweep path was not exercised');
+    skip('(expected for a monitoring plugin, or with no hardware attached)');
   } else {
     const device = encodeURIComponent(devices[0].id);
     const caps = devices[0].capabilities ?? {};

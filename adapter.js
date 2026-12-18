@@ -12,12 +12,17 @@
 
 import { HttpError } from '@soundbase/plugin-shell';
 import { DEFAULT_PORT, QLabClient } from './driver/qlab-client.js';
+import { browse } from './driver/discovery.js';
 
 // MUST be declared in soundbase-plugin.json — a test and `npm run doctor` check.
 export const PRODUCT = 'plugin:qlab/workspace';
 
 const POLL_MS = 1_000;
+// while a cue plays, poll faster so the countdown ticks every second
+const PLAYING_POLL_MS = 250;
 const RECONNECT_MS = 2_000;
+// QLab 5 slows down repeated bad passcodes, so a refused one is retried gently
+const RECONNECT_AFTER_REFUSAL_MS = 15_000;
 const REFRESH_DEBOUNCE_MS = 30;
 const MISSED_POLLS_BEFORE_RECONNECT = 3;
 
@@ -25,13 +30,38 @@ const CUE_KEYS = ['uniqueID', 'number', 'name', 'listName', 'type'];
 const NOT_PLAYABLE = new Set(['Cue List', 'Cart']);
 export const NONE = '—';
 
-/** QLab devices are added by address, so there is nothing to discover. */
+/**
+ * Every QLab on the network, found over Bonjour (`_qlab._tcp`). The shell
+ * calls this once a second while SoundBase is looking for devices, so it is
+ * one short query that never throws; nothing answering is an empty list.
+ *
+ * The id carries the Mac's `.local` name rather than its IP address, so a
+ * DHCP lease changing does not strand the device in the user's project.
+ */
 export async function discoverDevices() {
-  return [];
+  const found = await browse();
+  return found.map((service) => {
+    const port = service.port === DEFAULT_PORT ? '' : `:${service.port}`;
+    return {
+      id: `net:${service.host}${port}`,
+      name: `QLab on ${service.instance}`,
+      product: PRODUCT,
+      transport: { kind: 'network', host: service.host, port: service.port },
+    };
+  });
 }
 
 export function createMonitoringAdapter(device, pluginConfig) {
   return new QLabAdapter(device, pluginConfig);
+}
+
+/** 83.2 -> "1:24", 3725 -> "1:02:05": whole seconds, rounded up like a countdown. */
+export function formatRemaining(seconds) {
+  const total = Math.max(0, Math.ceil(seconds));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = String(total % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
 }
 
 /** "12 · House to half", "House to half", "12", or "—". */
@@ -48,7 +78,7 @@ export function describeCue(cue) {
  * project — never from this machine. The id fallback (`net:<host>[:port]`)
  * covers a device whose config has no host.
  */
-export function addressOf(device) {
+export function addressOf(device, pluginConfig = {}) {
   const config = device.config ?? {};
   let host = typeof config.host === 'string' ? config.host.trim() : '';
   let port = Number(config.port);
@@ -71,15 +101,17 @@ export function addressOf(device) {
   return {
     host,
     port,
-    passcode: config.passcode == null ? '' : String(config.passcode).trim(),
+    // a device's own passcode, else the plugin-wide one (a discovered QLab
+    // arrives with no configuration of its own)
+    passcode: String(config.passcode ?? '').trim() || String(pluginConfig.passcode ?? '').trim(),
     workspace: typeof config.workspace === 'string' ? config.workspace.trim() : '',
   };
 }
 
 class QLabAdapter {
-  constructor(device) {
+  constructor(device, pluginConfig) {
     this.device = device;
-    this.address = addressOf(device);
+    this.address = addressOf(device, pluginConfig);
     this.client = null;
     this.closed = false;
     this.reconnectTimer = null;
@@ -99,6 +131,7 @@ class QLabAdapter {
       running: NONE,
       cueList: NONE,
       playing: false,
+      remaining: null,
     };
     // assigned by the shell before open()
     this.onState = null;
@@ -111,10 +144,9 @@ class QLabAdapter {
     try {
       await this.connect();
     } catch (err) {
-      // A wrong passcode or workspace name will not fix itself: fail the
-      // device so SoundBase says why. QLab not running yet, or the network
-      // being down, is normal before a show — keep trying, and say so.
-      if (err.code === 'badpass' || err.code === 'no_workspace') throw err;
+      // Never fail the device: QLab not running yet, a workspace not open
+      // yet, or a passcode that is fixed in QLab all come right on their own.
+      // Keep trying, and say why in a warning.
       this.lastError = err;
       this.scheduleReconnect();
     }
@@ -129,7 +161,7 @@ class QLabAdapter {
     this.closed = true;
     clearTimeout(this.reconnectTimer);
     clearTimeout(this.refreshTimer);
-    clearInterval(this.pollTimer);
+    clearTimeout(this.pollTimer);
     this.client?.removeAllListeners();
     this.client?.close();
     this.client = null;
@@ -163,20 +195,19 @@ class QLabAdapter {
     await this.loadCueLists().catch(() => {});
     await this.refresh().catch(() => {});
     this.report();
-    this.pollTimer = setInterval(() => this.poll(), POLL_MS);
-    this.pollTimer.unref?.();
+    this.schedulePoll();
     this.reportWarnings();
   }
 
   onDisconnect(err) {
     if (this.closed || !this.client) return;
-    clearInterval(this.pollTimer);
+    clearTimeout(this.pollTimer);
     this.pollTimer = null;
     this.client.removeAllListeners();
     this.client.close();
     this.client = null;
     this.lastError = err;
-    this.view = { ...this.view, connected: false, running: NONE, playing: false };
+    this.view = { ...this.view, connected: false, running: NONE, playing: false, remaining: null };
     this.report();
     this.reportWarnings();
     this.scheduleReconnect();
@@ -184,6 +215,7 @@ class QLabAdapter {
 
   scheduleReconnect() {
     if (this.closed || this.reconnectTimer) return;
+    const refused = ['badpass', 'no_access'].includes(this.lastError?.code);
     this.reconnectTimer = setTimeout(async () => {
       this.reconnectTimer = null;
       if (this.closed || this.client) return;
@@ -194,8 +226,17 @@ class QLabAdapter {
         this.reportWarnings();
         this.scheduleReconnect();
       }
-    }, RECONNECT_MS);
+    }, refused ? RECONNECT_AFTER_REFUSAL_MS : RECONNECT_MS);
     this.reconnectTimer.unref?.();
+  }
+
+  schedulePoll() {
+    clearTimeout(this.pollTimer);
+    this.pollTimer = setTimeout(async () => {
+      await this.poll();
+      if (this.client && !this.closed) this.schedulePoll();
+    }, this.view.playing ? PLAYING_POLL_MS : POLL_MS);
+    this.pollTimer.unref?.();
   }
 
   async poll() {
@@ -266,6 +307,9 @@ class QLabAdapter {
     let runningText = describeCue(playing.at(-1));
     if (playing.length > 1) runningText += ` (+${playing.length - 1})`;
 
+    const remaining = await this.readRemaining(client, playing.at(-1));
+    if (client !== this.client) return;
+
     let listName = this.currentListId ? this.cueLists.get(this.currentListId) : undefined;
     if (!listName && this.cueLists.size === 1) listName = [...this.cueLists.values()][0];
 
@@ -276,8 +320,27 @@ class QLabAdapter {
       running: runningText,
       cueList: listName || NONE,
       playing: playing.length > 0,
+      remaining,
     };
     this.report();
+  }
+
+  /**
+   * Seconds left in a running cue's action, or null when it has no length
+   * (a cue with no duration, or one QLab will not time). QLab 5.5.3 answers
+   * `duration` and `actionElapsed` through valuesForKeys.
+   */
+  async readRemaining(client, cue) {
+    if (!cue?.uniqueID) return null;
+    const reply = await client
+      .ws(`/cue_id/${cue.uniqueID}/valuesForKeys`, [JSON.stringify(['duration', 'actionElapsed'])], {
+        raw: true,
+      })
+      .catch(() => null);
+    const duration = Number(reply?.data?.duration);
+    const elapsed = Number(reply?.data?.actionElapsed);
+    if (reply?.status !== 'ok' || !(duration > 0) || !Number.isFinite(elapsed)) return null;
+    return Math.max(0, duration - elapsed);
   }
 
   /** The playhead cue, or null when nothing is standing by. */
@@ -317,8 +380,35 @@ class QLabAdapter {
     this.onState?.('x.qlab.running', one(or(v.running, 'Nothing running')));
     this.onState?.('x.qlab.cueList', one(or(v.cueList, 'No cue list')));
     this.onState?.('x.qlab.playing', one(v.playing));
+    // the big cell says Playing; the time left goes on the footer row under it
+    // (SoundBase draws a cell label on one line, so it cannot hold both)
+    const left = v.remaining == null ? null : formatRemaining(v.remaining);
+    this.onState?.('x.qlab.playingLabel', one(v.playing ? 'Playing' : ' '));
+    // the row stays on the card; idle it is blank, so GO does not shift the layout
+    this.onState?.('x.qlab.remaining', one(v.playing && left ? left : ' '));
     this.onState?.('x.qlab.connected', one(v.connected));
     this.onState?.('x.qlab.workspace', one(v.workspace));
+  }
+
+  warningText(host, port) {
+    const err = this.lastError;
+    switch (err?.code) {
+      case 'badpass':
+        return (
+          `${err.message} QLab gives every new workspace its own passcode: find it in ` +
+          "QLab's Workspace Settings → Network → OSC Access, and enter it in this plugin's " +
+          'settings or the device\'s. Retrying every 15 seconds.'
+        );
+      case 'no_access':
+        return `${err.message} Retrying every 15 seconds.`;
+      case 'no_workspace':
+        return `${err.message} Retrying every few seconds.`;
+      default:
+        return (
+          `${err?.message ?? `Not connected to QLab at ${host}:${port}.`} ` +
+          'Check that QLab is running with a workspace open and OSC access turned on. Retrying every few seconds.'
+        );
+    }
   }
 
   reportWarnings() {
@@ -328,11 +418,7 @@ class QLabAdapter {
       warnings.push({
         id: 'qlab-unreachable',
         severity: 'warning',
-        message:
-          this.lastError?.code === 'no_access'
-            ? `${this.lastError.message} Retrying every few seconds.`
-            : `${this.lastError?.message ?? `Not connected to QLab at ${host}:${port}.`} ` +
-              'Check that QLab is running with a workspace open and OSC access turned on. Retrying every few seconds.',
+        message: this.warningText(host, port),
       });
     }
     this.onWarnings?.(warnings);
