@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "qlab",
   "name": "QLab Status Monitor",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "license": "BUSL-1.1",
   "platforms": [
     "darwin-arm64",
@@ -38,7 +38,11 @@
       "deviceTypeId": "plugin:qlab/workspace",
       "manufacturer": {
         "id": "figure-53",
-        "name": "Figure 53"
+        "name": "Figure 53",
+        "logo": {
+          "light": "logos/qlab-light.png",
+          "dark": "logos/qlab-dark.png"
+        }
       },
       "model": {
         "id": "workspace",
